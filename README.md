@@ -2,35 +2,47 @@
 
 <h1 align="center">Crescendo</h1>
 
-<p align="center">Control your Audient iD14 MKII with your Mac's volume keys.</p>
+<p align="center">Control your Audient iD14 MKII with your Mac's volume keys and menu bar.<br>
+Steruj głośnością Audient iD14 MKII klawiszami Maca i z górnego paska.</p>
 
 ---
 
-macOS can't change the volume of an Audient iD14 MKII. Press a volume key and you get the crossed-out
-speaker, because the interface tells macOS it has no volume control. Audient's iD app doesn't add one
-either.
+> A fork of [Crescendo by Siebe Cooreman](https://github.com/SiebeCooreman/crescendo), who wrote the app
+> and did the hard part. This version adds a menu bar control, a selectable volume limit and Polish.
 
-Crescendo fixes that. It's a tiny background app that catches the volume keys while the iD14 is your
-output and turns the interface's own monitor volume, the same one the big knob controls.
+## Po polsku
 
-- **Volume up / down** in 16 steps, like the built-in volume keys.
-- **Mute** toggles the monitor mute.
-- **A native-style volume bar** (Liquid Glass on macOS 26 and later) shows the level on every press.
+macOS nie potrafi zmieniać głośności iD14 MKII: klawisze pokazują przekreślony głośnik. Ten mały,
+darmowy program steruje tą samą głośnością co duża gałka.
+
+- **Klawisze** ciszej, głośniej i wyciszenie (16 kroków, z paskiem na ekranie).
+- **Ikonka na górnym pasku:** suwak, Głośniej, Ciszej, Wycisz.
+- **Limit:** domyślnie -20 dB (bezpiecznie). W menu „Maksimum z Maca” możesz wybrać -10 albo 0 dB.
+  Przy 0 dB bywa bardzo głośno, uważaj na uszy i głośniki.
+
+**Instalacja:** pobierz `.dmg` z [Releases](../../releases), przeciągnij Crescendo do Programów i otwórz.
+Program nie jest notaryzowany przez Apple, więc za pierwszym razem wejdź w **Ustawienia systemowe →
+Prywatność i ochrona → Otwórz mimo to**. Potem daj mu zgodę na dostępność (na macOS 27:
+**Override System Protections**). To szeroki dostęp do Maca, potrzebny do łapania klawiszy.
+
+## In English
+
+macOS can't change the volume of an Audient iD14 MKII: the volume keys show the crossed-out speaker.
+Crescendo turns the interface's own monitor volume, the same one the big knob controls.
+
+- **Volume keys** and mute, in 16 steps with an on-screen bar.
+- **Menu bar icon** with a slider, Louder, Quieter and Mute.
+- **Limit:** -20 dB by default. Pick -10 or 0 dB under "Maximum from the Mac". 0 dB can be very loud.
 - **Remembers your volume** when you unplug the iD14 and plug it back in.
-- **Leaves everything else alone.** No virtual audio device, no rerouting: your audio still goes
-  straight to the iD14. With any other output selected, the keys work as normal.
+- **No virtual audio device:** audio goes straight to the iD14. No network access.
 
 ## Install
 
-1. Download `Crescendo-x.y.dmg` from [Releases](../../releases), open it and drag Crescendo to
-   Applications.
-2. Open Crescendo. The build isn't notarised by Apple, so macOS blocks the first launch: go to
-   **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
-3. Allow Crescendo under **System Settings → Privacy & Security → Accessibility**. It needs that to
-   see the volume keys.
-
-That's it. Crescendo runs without a Dock or menu bar icon and starts at login (you'll find it under
-**System Settings → General → Login Items**).
+1. Download `Crescendo-x.y.z.dmg` from [Releases](../../releases) and drag Crescendo to Applications.
+2. Open it. The build isn't notarised, so go to **System Settings → Privacy & Security** and click
+   **Open Anyway**.
+3. Allow Crescendo to use Accessibility (on macOS 27: **Override System Protections**). This is broad
+   access to your Mac; it is needed to see the volume keys.
 
 ## Requirements
 
@@ -49,7 +61,7 @@ interface's spare DFU interface, which no driver claims, so playback is never in
 | Monitor mute   | unit `0x36`, selector `0x04`, 1 byte                             |
 
 Safety: before every change Crescendo reads the current level, so a knob turn is never overwritten,
-and the keys never set the level above −20 dB; louder than that is up to the knob.
+and nothing goes above the limit you pick (−20 dB unless you change it).
 
 The protocol was reverse engineered by the Linux projects [MixiD](https://github.com/TheOnlyJoey/MixiD),
 [BiD](https://github.com/baakhoff/BiD) and [Monix](https://github.com/sKuhLight/monix). Crescendo
@@ -62,6 +74,7 @@ Needs the Xcode command line tools (`xcode-select --install`).
 ```sh
 ./build.sh      # build/Crescendo.app and build/Crescendo-<version>.dmg
 ./install.sh    # builds, then installs to /Applications and starts it
+./test.sh       # checks the volume step maths
 ```
 
 Builds are signed ad-hoc, so macOS asks for the Accessibility permission again after every rebuild.
@@ -76,7 +89,7 @@ is reachable:
 
 ## Uninstall
 
-1. Quit Crescendo in Activity Monitor.
+1. Choose **Quit Crescendo** in its menu.
 2. Remove it from **System Settings → General → Login Items** and **Privacy & Security → Accessibility**.
 3. Delete `/Applications/Crescendo.app`.
 

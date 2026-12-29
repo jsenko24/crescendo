@@ -11,10 +11,21 @@
 // volume selector 0x12 (int16, 1/256 dB, 0x8000 = off), mute selector 0x04 (1 byte).
 static const int kSteps = 16;
 static const int kFloorDb = -80;
-static const int kCeilingDb = -20;
+static const int kDefaultCeilingDb = -20;
 static const SInt16 kOff = INT16_MIN;
 
 static NSString *const kSavedVolume = @"volume";
+static NSString *const kSavedCeiling = @"ceiling";
+
+// The loudest level the Mac may set: -20 dB unless the user picks more in the menu.
+static int ceilingDb(void) {
+  NSNumber *n = [NSUserDefaults.standardUserDefaults objectForKey:kSavedCeiling];
+  return n && (n.intValue == -10 || n.intValue == 0) ? n.intValue : kDefaultCeilingDb;
+}
+
+static NSString *T(NSString *en, NSString *pl) {
+  return [NSLocale.preferredLanguages.firstObject hasPrefix:@"pl"] ? pl : en;
+}
 
 static IOUSBDeviceInterface **dev;
 static UInt16 iface;
@@ -113,12 +124,13 @@ static void onArrival(void *ctx, io_iterator_t it) {
 
 // Snaps to the next of 16 equal steps, so a knob position between steps still moves one step.
 static SInt16 nextLevel(SInt16 v, int dir) {
+  int top = ceilingDb();
   // Louder than the top step only happens by the knob; volume up must not pull it back down.
-  if (dir > 0 && v > kCeilingDb * 256) return v;
-  double x = v == kOff ? 0 : (v / 256.0 - kFloorDb) * kSteps / (kCeilingDb - kFloorDb);
+  if (dir > 0 && v > top * 256) return v;
+  double x = v == kOff ? 0 : (v / 256.0 - kFloorDb) * kSteps / (top - kFloorDb);
   int n = dir > 0 ? MAX((int)floor(x) + 1, 1) : (int)ceil(x) - 1;
   n = MIN(MAX(n, 0), kSteps);
-  return n == 0 ? kOff : (SInt16)lround((kFloorDb + n * (kCeilingDb - kFloorDb) / (double)kSteps) * 256);
+  return n == 0 ? kOff : (SInt16)lround((kFloorDb + n * (top - kFloorDb) / (double)kSteps) * 256);
 }
 
 static NSPanel *hud;
@@ -203,7 +215,7 @@ static void showHud(SInt16 v, BOOL muted, NSString *deviceName) {
   BOOL silent = muted || v == kOff;
   hudTitle.stringValue = deviceName;
   hudLowIcon.image = [NSImage imageWithSystemSymbolName:silent ? @"speaker.slash.fill" : @"speaker.fill" accessibilityDescription:nil];
-  CGFloat fraction = v == kOff ? 0 : MIN((v / 256.0 - kFloorDb) / (kCeilingDb - kFloorDb), 1);
+  CGFloat fraction = v == kOff ? 0 : MIN((v / 256.0 - kFloorDb) / (ceilingDb() - kFloorDb), 1);
 
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
@@ -268,6 +280,27 @@ static NSString *defaultOutputName(void) {
   return CFBridgingRelease(name);
 }
 
+static void writeIfConnected(SInt16 v) {
+  if (connectDevice()) writeVolume(v);
+}
+
+// One step, or mute, with the volume bar.
+static void act(int key, NSString *name) {
+  SInt16 v;
+  UInt8 m = 0;
+  // Read before every write: the knob may have moved since the last press.
+  if (!readState(&v, &m)) return;
+  if (key == NX_KEYTYPE_MUTE) {
+    m = !m;
+    showHud(v, m, name);
+    request(0x21, 0x0400, &m, 1);
+  } else {
+    SInt16 next = nextLevel(v, key == NX_KEYTYPE_SOUND_UP ? 1 : -1);
+    showHud(next, m, name);
+    writeVolume(next);
+  }
+}
+
 static CGEventRef onEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *ctx) {
   if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
     CGEventTapEnable(tap, true);
@@ -280,20 +313,105 @@ static CGEventRef onEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef e,
   if (key != NX_KEYTYPE_SOUND_UP && key != NX_KEYTYPE_SOUND_DOWN && key != NX_KEYTYPE_MUTE) return e;
   NSString *output = defaultOutputName();
   if (![output hasPrefix:@"Audient iD14"] || !connectDevice()) return e;
-  SInt16 v;
-  UInt8 m = 0;
-  // Read before every write: the knob may have moved since the last press.
-  if (!down || !readState(&v, &m)) return NULL;
-  if (key == NX_KEYTYPE_MUTE) {
-    m = !m;
-    showHud(v, m, output);
-    request(0x21, 0x0400, &m, 1);
-  } else {
-    SInt16 next = nextLevel(v, key == NX_KEYTYPE_SOUND_UP ? 1 : -1);
-    showHud(next, m, output);
-    writeVolume(next);
-  }
+  if (down) act(key, output);
   return NULL;
+}
+
+// The menu bar item: the same steps as the keys, by mouse, plus the settings.
+@interface Menu : NSObject <NSMenuDelegate>
+@end
+
+@implementation Menu {
+  NSStatusItem *item;
+  NSSlider *slider;
+}
+
+- (instancetype)init {
+  self = [super init];
+  item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+  item.button.image = [NSImage imageWithSystemSymbolName:@"speaker.wave.2.fill" accessibilityDescription:@"Crescendo"];
+  item.menu = [NSMenu new];
+  item.menu.delegate = self;
+  item.menu.autoenablesItems = NO;
+  return self;
+}
+
+- (NSMenuItem *)add:(NSMenu *)menu title:(NSString *)title action:(SEL)action {
+  NSMenuItem *i = [menu addItemWithTitle:title action:action keyEquivalent:@""];
+  i.target = self;
+  return i;
+}
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+  [menu removeAllItems];
+  SInt16 v = kOff;
+  UInt8 m = 0;
+  BOOL ok = readState(&v, &m);
+  int top = ceilingDb();
+
+  NSString *level = !ok ? T(@"iD14 not connected", @"iD14 niepodłączony")
+                  : v == kOff ? T(@"Volume: off", @"Głośność: wyłączona")
+                  : [NSString stringWithFormat:T(@"Volume: %.0f dB", @"Głośność: %.0f dB"), v / 256.0];
+  [menu addItemWithTitle:level action:nil keyEquivalent:@""].enabled = NO;
+
+  NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 28)];
+  slider = [NSSlider sliderWithValue:v == kOff ? kFloorDb : v / 256.0 minValue:kFloorDb maxValue:top target:self action:@selector(slide:)];
+  slider.frame = NSMakeRect(14, 4, 212, 20);
+  slider.enabled = ok;
+  [box addSubview:slider];
+  [menu addItemWithTitle:@"" action:nil keyEquivalent:@""].view = box;
+
+  [self add:menu title:T(@"Louder", @"Głośniej") action:@selector(louder:)].enabled = ok;
+  [self add:menu title:T(@"Quieter", @"Ciszej") action:@selector(quieter:)].enabled = ok;
+  NSMenuItem *mute = [self add:menu title:T(@"Mute", @"Wycisz") action:@selector(mute:)];
+  mute.enabled = ok;
+  mute.state = ok && m ? NSControlStateValueOn : NSControlStateValueOff;
+  [menu addItem:NSMenuItem.separatorItem];
+
+  NSMenu *limits = [NSMenu new];
+  NSArray *titles = @[ T(@"-20 dB (safe)", @"-20 dB (bezpiecznie)"), @"-10 dB", T(@"0 dB (full)", @"0 dB (pełna moc)") ];
+  int values[] = {-20, -10, 0};
+  for (int i = 0; i < 3; i++) {
+    NSMenuItem *l = [self add:limits title:titles[i] action:@selector(limit:)];
+    l.tag = values[i];
+    l.state = values[i] == top ? NSControlStateValueOn : NSControlStateValueOff;
+  }
+  [menu addItemWithTitle:T(@"Maximum from the Mac", @"Maksimum z Maca") action:nil keyEquivalent:@""].submenu = limits;
+
+  NSMenuItem *login = [self add:menu title:T(@"Start at login", @"Uruchamiaj przy starcie") action:@selector(login:)];
+  login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+  if (!tap) [self add:menu title:T(@"Allow the volume keys…", @"Zezwól na klawisze głośności…") action:@selector(allow:)];
+  [menu addItem:NSMenuItem.separatorItem];
+  [self add:menu title:T(@"Quit Crescendo", @"Zakończ Crescendo") action:@selector(quit:)];
+}
+
+- (void)slide:(NSSlider *)s {
+  // The bottom of the slider is off, like the last step of the keys.
+  writeIfConnected(s.doubleValue <= kFloorDb ? kOff : (SInt16)lround(s.doubleValue * 256));
+}
+- (void)louder:(id)sender { act(NX_KEYTYPE_SOUND_UP, @"Audient iD14"); }
+- (void)quieter:(id)sender { act(NX_KEYTYPE_SOUND_DOWN, @"Audient iD14"); }
+- (void)mute:(id)sender { act(NX_KEYTYPE_MUTE, @"Audient iD14"); }
+- (void)limit:(NSMenuItem *)i { [NSUserDefaults.standardUserDefaults setInteger:i.tag forKey:kSavedCeiling]; }
+- (void)login:(id)sender {
+  SMAppService *app = SMAppService.mainAppService;
+  if (app.status == SMAppServiceStatusEnabled) [app unregisterAndReturnError:nil];
+  else [app registerAndReturnError:nil];
+}
+- (void)allow:(id)sender {
+  AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES});
+}
+- (void)quit:(id)sender { [NSApp terminate:nil]; }
+@end
+
+// A tap made before the permission is granted stays dead until a restart, so wait for the permission.
+static void startTap(void) {
+  if (tap || !AXIsProcessTrusted()) return;
+  tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+                         CGEventMaskBit(NSEventTypeSystemDefined), onEvent, NULL);
+  if (!tap) return;
+  CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(NULL, tap, 0), kCFRunLoopCommonModes);
+  CGEventTapEnable(tap, true);
 }
 
 int main(int argc, char **argv) {
@@ -305,17 +423,20 @@ int main(int argc, char **argv) {
       printf("interface %d  volume %.2f dB (raw 0x%04x)  mute %d\n", iface, v / 256.0, (UInt16)v, m);
       return 0;
     }
-    if (SMAppService.mainAppService.status != SMAppServiceStatusEnabled) [SMAppService.mainAppService registerAndReturnError:nil];
-    // The tap only succeeds once Accessibility is granted; wait for it instead of quitting.
-    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES});
-    while (!(tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
-                                    CGEventMaskBit(NSEventTypeSystemDefined), onEvent, NULL))) {
-      sleep(2);
-    }
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(NULL, tap, 0), kCFRunLoopCommonModes);
-    CGEventTapEnable(tap, true);
     NSApplication.sharedApplication.activationPolicy = NSApplicationActivationPolicyAccessory;
+    // Register at login once; after that the menu decides.
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"loginAsked"]) {
+      [SMAppService.mainAppService registerAndReturnError:nil];
+      [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"loginAsked"];
+    }
+    if (!AXIsProcessTrusted()) {
+      AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES});
+    }
+    startTap();
+    [NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *t) { startTap(); }];
     makeHud();
+    static Menu *menu;
+    menu = [Menu new];
 
     IONotificationPortRef port = IONotificationPortCreate(kIOMainPortDefault);
     CFRunLoopAddSource(CFRunLoopGetCurrent(), IONotificationPortGetRunLoopSource(port), kCFRunLoopCommonModes);

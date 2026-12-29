@@ -1,6 +1,6 @@
 # Crescendo: maintainer notes
 
-A background macOS app (no Dock or menu bar icon) that catches the volume keys while an Audient
+A background macOS app (menu bar icon, no Dock icon) that catches the volume keys while an Audient
 iD14 MKII is the default output, and sets the interface's own monitor volume over USB. Objective-C
 in one file, no Xcode project. Read this before changing anything.
 
@@ -8,7 +8,7 @@ in one file, no Xcode project. Read this before changing anything.
 
 - `Crescendo.m`: the whole app. USB control, key handling, volume bar, volume memory, login item.
 - `make-icon.m`: draws the app icon (a knob with 16 lit steps); `build.sh` runs it.
-- `Info.plist`: bundle ID `com.kolderkat.crescendo`; the version lives here.
+- `Info.plist`: bundle ID `io.github.jsenko24.crescendo`; the version lives here.
 - `build.sh`: builds `build/Crescendo.app` (universal arm64 + x86_64) and `build/Crescendo-<version>.dmg`.
   `SIGN_IDENTITY` picks the certificate (default ad-hoc).
 - `install.sh`: `build.sh`, then replaces `/Applications/Crescendo.app` and starts it.
@@ -27,14 +27,15 @@ in one file, no Xcode project. Read this before changing anything.
 
 ## Behaviour and why
 
-- **Volume keys cover −80 to −20 dB in 16 steps of 3.75 dB** (`kFloorDb`, `kCeilingDb`, `kSteps`).
+- **16 steps from −80 dB up to the chosen limit** (`kFloorDb`, `ceilingDb()`, `kSteps`): −20 (default), −10 or 0 dB.
   The first version used −60 to 0 dB; Siebe listens around −45 to −66 dB, so the bottom step was
-  too loud. Above −20 dB is the knob's job: volume up never pulls a louder knob setting down.
+  too loud. Above the limit is the knob's job: volume up never pulls a louder knob setting down.
 - **Every key press reads the level first,** then steps from there, so the knob is never overwritten.
 - **Volume memory:** the level is polled every 2 s and saved in user defaults. On a USB arrival it
   is written back at +2, +4 and +6 s (the iD14 starts at its own level, and the iD app may change it
   after); nothing is saved while that restore runs. BiD warns that heavy control traffic during a
   sample-rate change can freeze the iD14's controls until a replug; one read per 2 s has been fine.
+- **Creates the tap only once Accessibility is granted** (a tap made earlier stays disabled).
 - **Waits for Accessibility instead of quitting:** an exit-and-restart loop opened a new permission
   prompt every time, and a pile of system prompts can block mouse clicks.
 
@@ -60,15 +61,14 @@ in one file, no Xcode project. Read this before changing anything.
 - `Crescendo --read` (inside the app bundle) prints the monitor volume and mute; it only reads.
 - Tap latency: `CGGetEventTapList` lists every tap with `avgUsecLatency` / `maxUsecLatency`. A healthy
   Crescendo tap stays far below a millisecond.
-- There's no test suite. The step math (`nextLevel`) was checked with a throwaway harness that
-  `#include`s `Crescendo.m` with `main` renamed; do the same after changing the range.
+- `./test.sh` checks the step maths (`tests/steps.m`).
 
 ## Releasing
 
 1. Bump `CFBundleShortVersionString` and `CFBundleVersion` in `Info.plist`.
 2. `SIGN_IDENTITY="Apple Development: …" ./install.sh` and try it on the real iD14.
 3. Commit (`Crescendo x.y.z: <what changed>`), push `main`.
-4. `gh release create vx.y.z build/Crescendo-x.y.z.dmg -R SiebeCooreman/crescendo --title "Crescendo x.y.z" --notes "…"`.
+4. `gh release create vx.y.z build/Crescendo-x.y.z.dmg -R jsenko24/crescendo --title "Crescendo x.y.z" --notes "…"`.
 
 Builds aren't notarised, so users need **Privacy & Security → Open Anyway** on first launch.
 Notarising needs a Developer ID certificate (paid Apple Developer Program).
